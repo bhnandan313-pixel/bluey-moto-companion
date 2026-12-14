@@ -1,0 +1,185 @@
+package com.bluey.companion.network
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.net.ConnectException
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLHandshakeException
+
+interface CompanionSocket {
+    fun connect(pairingUrl: PairingUrl)
+    fun disconnect()
+    fun sendPointTo(x: Float, y: Float, hint: String? = null): Boolean
+    fun sendHidePointer(): Boolean
+    fun requestScreenCapture(): Boolean
+    fun setFrozen(frozen: Boolean): Boolean
+    fun setProvider(provider: String, model: String? = null): Boolean
+    fun sendAgentTurn(prompt: String, imageB64: String? = null): Boolean
+    fun sendConfirmAction(pendingId: String): Boolean
+    fun sendAction(action: String, x: Float, y: Float, text: String, clicks: Int): Boolean
+}
+
+class HostWebSocketClient(
+    private val onEvent: (HostEvent) -> Unit
+) : CompanionSocket {
+    private val client = OkHttpClient.Builder()
+        .pingInterval(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private val connectionGeneration = AtomicLong(0)
+    private val socketLock = Any()
+
+    @Volatile
+    private var socket: WebSocket? = null
+
+    override fun connect(pairingUrl: PairingUrl) {
+        val generation = connectionGeneration.incrementAndGet()
+        val previous = synchronized(socketLock) {
+            socket.also { socket = null }
+        }
+        previous?.cancel()
+
+        val request = try {
+            Request.Builder()
+                .url(pairingUrl.requestUrl)
+                .build()
+        } catch (_: IllegalArgumentException) {
+            onEvent(HostEvent.ConnectionFailed("The host Pair URL is invalid."))
+            return
+        }
+
+        val terminal = AtomicBoolean(false)
+        val webSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (isCurrent(generation)) onEvent(HostEvent.Connected)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (isCurrent(generation)) onEvent(HostMessageParser.parse(text))
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (isCurrent(generation)) webSocket.close(code, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                terminal.set(true)
+                if (isCurrent(generation)) {
+                    synchronized(socketLock) {
+                        if (socket === webSocket) socket = null
+                    }
+                    onEvent(HostEvent.ConnectionClosed(code, ""))
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                terminal.set(true)
+                if (isCurrent(generation)) {
+                    synchronized(socketLock) {
+                        if (socket === webSocket) socket = null
+                    }
+                    onEvent(HostEvent.ConnectionFailed(connectionFailureMessage(t)))
+                }
+            }
+        })
+        synchronized(socketLock) {
+            if (isCurrent(generation) && !terminal.get()) {
+                socket = webSocket
+            } else {
+                webSocket.cancel()
+            }
+        }
+    }
+
+    override fun disconnect() {
+        connectionGeneration.incrementAndGet()
+        val current = synchronized(socketLock) {
+            socket.also { socket = null }
+        }
+        current?.close(1000, "Client disconnect")
+    }
+
+    override fun sendPointTo(x: Float, y: Float, hint: String?): Boolean {
+        if (!x.isFinite() || !y.isFinite()) return false
+        val payload = JSONObject()
+            .put("cmd", "point_to")
+            .put("x", x.coerceIn(0f, 1f))
+            .put("y", y.coerceIn(0f, 1f))
+        if (!hint.isNullOrBlank()) payload.put("hint", hint)
+        return send(payload)
+    }
+
+    override fun sendHidePointer(): Boolean =
+        send(JSONObject().put("cmd", "hide_pointer"))
+
+    override fun requestScreenCapture(): Boolean =
+        send(JSONObject().put("cmd", "capture_screen"))
+
+    override fun setFrozen(frozen: Boolean): Boolean =
+        send(JSONObject().put("cmd", "set_frozen").put("frozen", frozen))
+
+    override fun setProvider(provider: String, model: String?): Boolean {
+        val payload = JSONObject()
+            .put("cmd", "set_provider")
+            .put("provider", provider)
+        if (!model.isNullOrBlank()) payload.put("model", model)
+        return send(payload)
+    }
+
+    override fun sendAgentTurn(prompt: String, imageB64: String?): Boolean {
+        if (prompt.isBlank()) return false
+        val payload = JSONObject()
+            .put("cmd", "agent_turn")
+            .put("prompt", prompt.trim())
+        if (!imageB64.isNullOrBlank()) payload.put("image_b64", imageB64)
+        return send(payload)
+    }
+
+    override fun sendConfirmAction(pendingId: String): Boolean {
+        if (pendingId.isBlank()) return false
+        return send(
+            JSONObject()
+                .put("cmd", "confirm_action")
+                .put("pending_id", pendingId)
+        )
+    }
+
+    override fun sendAction(
+        action: String,
+        x: Float,
+        y: Float,
+        text: String,
+        clicks: Int
+    ): Boolean {
+        if (!x.isFinite() || !y.isFinite()) return false
+        return send(
+            JSONObject()
+                .put("cmd", "action")
+                .put("action", action)
+                .put("x", x.coerceIn(0f, 1f))
+                .put("y", y.coerceIn(0f, 1f))
+                .put("text", text)
+                .put("clicks", clicks)
+        )
+    }
+
+    private fun send(payload: JSONObject): Boolean = socket?.send(payload.toString()) == true
+
+    private fun isCurrent(generation: Long): Boolean =
+        connectionGeneration.get() == generation
+
+    private fun connectionFailureMessage(error: Throwable): String = when (error) {
+        is UnknownHostException -> "Host not found. Check the Pair URL and network."
+        is ConnectException -> "Cannot reach the host. Check that it is running."
+        is SSLHandshakeException -> "Secure connection failed. Check the host certificate."
+        is java.net.SocketTimeoutException -> "Connection timed out."
+        else -> "WebSocket connection failed (${error.javaClass.simpleName})."
+    }
+}
