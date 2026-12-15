@@ -7,6 +7,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,9 +22,9 @@ interface CompanionSocket {
     fun requestScreenCapture(): Boolean
     fun setFrozen(frozen: Boolean): Boolean
     fun setProvider(provider: String, model: String? = null): Boolean
-    fun sendAgentTurn(prompt: String, imageB64: String? = null): Boolean
+    fun sendAgentTurn(prompt: String, lane: String? = null, imageB64: String? = null): Boolean
     fun sendConfirmAction(pendingId: String): Boolean
-    fun sendAction(action: String, x: Float, y: Float, text: String, clicks: Int): Boolean
+    fun sendScroll(clicks: Int): Boolean
 }
 
 class HostWebSocketClient(
@@ -31,8 +32,10 @@ class HostWebSocketClient(
 ) : CompanionSocket {
     private val client = OkHttpClient.Builder()
         .pingInterval(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+
     private val connectionGeneration = AtomicLong(0)
     private val socketLock = Any()
 
@@ -75,7 +78,7 @@ class HostWebSocketClient(
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
                     }
-                    onEvent(HostEvent.ConnectionClosed(code, ""))
+                    onEvent(HostEvent.ConnectionClosed(code, reason))
                 }
             }
 
@@ -85,10 +88,12 @@ class HostWebSocketClient(
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
                     }
-                    onEvent(HostEvent.ConnectionFailed(connectionFailureMessage(t)))
+                    val httpCode = response?.code
+                    onEvent(HostEvent.ConnectionFailed(connectionFailureMessage(t, httpCode)))
                 }
             }
         })
+
         synchronized(socketLock) {
             if (isCurrent(generation) && !terminal.get()) {
                 socket = webSocket
@@ -112,7 +117,7 @@ class HostWebSocketClient(
             .put("cmd", "point_to")
             .put("x", x.coerceIn(0f, 1f))
             .put("y", y.coerceIn(0f, 1f))
-        if (!hint.isNullOrBlank()) payload.put("hint", hint)
+        if (!hint.isNullOrBlank()) payload.put("hint", hint.trim())
         return send(payload)
     }
 
@@ -129,15 +134,16 @@ class HostWebSocketClient(
         val payload = JSONObject()
             .put("cmd", "set_provider")
             .put("provider", provider)
-        if (!model.isNullOrBlank()) payload.put("model", model)
+        if (!model.isNullOrBlank()) payload.put("model", model.trim())
         return send(payload)
     }
 
-    override fun sendAgentTurn(prompt: String, imageB64: String?): Boolean {
+    override fun sendAgentTurn(prompt: String, lane: String?, imageB64: String?): Boolean {
         if (prompt.isBlank()) return false
         val payload = JSONObject()
             .put("cmd", "agent_turn")
             .put("prompt", prompt.trim())
+        if (!lane.isNullOrBlank()) payload.put("lane", lane)
         if (!imageB64.isNullOrBlank()) payload.put("image_b64", imageB64)
         return send(payload)
     }
@@ -151,35 +157,31 @@ class HostWebSocketClient(
         )
     }
 
-    override fun sendAction(
-        action: String,
-        x: Float,
-        y: Float,
-        text: String,
-        clicks: Int
-    ): Boolean {
-        if (!x.isFinite() || !y.isFinite()) return false
-        return send(
+    override fun sendScroll(clicks: Int): Boolean =
+        send(
             JSONObject()
                 .put("cmd", "action")
-                .put("action", action)
-                .put("x", x.coerceIn(0f, 1f))
-                .put("y", y.coerceIn(0f, 1f))
-                .put("text", text)
-                .put("clicks", clicks)
+                .put("action", "scroll")
+                .put("clicks", clicks.coerceIn(-20, 20))
         )
-    }
 
     private fun send(payload: JSONObject): Boolean = socket?.send(payload.toString()) == true
 
     private fun isCurrent(generation: Long): Boolean =
         connectionGeneration.get() == generation
 
-    private fun connectionFailureMessage(error: Throwable): String = when (error) {
-        is UnknownHostException -> "Host not found. Check the Pair URL and network."
-        is ConnectException -> "Cannot reach the host. Check that it is running."
-        is SSLHandshakeException -> "Secure connection failed. Check the host certificate."
-        is java.net.SocketTimeoutException -> "Connection timed out."
-        else -> "WebSocket connection failed (${error.javaClass.simpleName})."
+    private fun connectionFailureMessage(error: Throwable, httpCode: Int?): String = when {
+        httpCode == 401 || httpCode == 403 ->
+            "Host rejected credentials (HTTP $httpCode). Scan the current Pair QR."
+        error is UnknownHostException ->
+            "Host not found. Verify Wi-Fi/USB network and Pair URL."
+        error is ConnectException ->
+            "Cannot reach LOQ host. Verify python main.py is running and firewall allows the port."
+        error is SSLHandshakeException ->
+            "TLS handshake failed. Check the host certificate."
+        error is SocketTimeoutException ->
+            "Connection timed out waiting for LOQ host."
+        else ->
+            "WebSocket connection failed (${error.javaClass.simpleName})."
     }
 }
