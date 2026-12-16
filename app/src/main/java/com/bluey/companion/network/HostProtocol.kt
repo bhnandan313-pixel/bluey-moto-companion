@@ -14,7 +14,7 @@ data class PendingAction(
 sealed interface HostEvent {
     data object Connected : HostEvent
     data class ConnectionClosed(val code: Int, val reason: String) : HostEvent
-    data class ConnectionFailed(val message: String) : HostEvent
+    data class ConnectionFailed(val message: String, val pairingRejected: Boolean = false) : HostEvent
     data class MouseMoved(val x: Float, val y: Float) : HostEvent
     data class ScreenFrameReceived(
         val width: Int,

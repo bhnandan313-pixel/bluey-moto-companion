@@ -173,15 +173,17 @@ class CompanionViewModel(
                 pendingProvider = null
                 _uiState.update {
                     val approvalInterrupted = it.isConfirmationInFlight || it.pendingConfirmation != null
+                    val pairingRejected = event.code == 4001 || event.code == 1008
                     val approvalMsg = if (approvalInterrupted) {
                         "Connection closed while approval was pending. Request the action again."
                     } else {
                         it.confirmationMessage
                     }
                     it.copy(
-                        connectionPhase = if (event.code == 4001) ConnectionPhase.ERROR else ConnectionPhase.DISCONNECTED,
-                        connectionMessage = if (event.code == 4001) {
-                            "Pairing token rejected. Scan the current QR from the LOQ Web UI."
+                        pairUrlInput = if (pairingRejected) "" else it.pairUrlInput,
+                        connectionPhase = if (pairingRejected) ConnectionPhase.ERROR else ConnectionPhase.DISCONNECTED,
+                        connectionMessage = if (pairingRejected) {
+                            "Host restarted — scan its new QR code to re-pair."
                         } else {
                             "Disconnected from host (${event.code})."
                         },
@@ -211,8 +213,13 @@ class CompanionViewModel(
                         it.confirmationMessage
                     }
                     it.copy(
+                        pairUrlInput = if (event.pairingRejected) "" else it.pairUrlInput,
                         connectionPhase = ConnectionPhase.ERROR,
-                        connectionMessage = event.message,
+                        connectionMessage = if (event.pairingRejected) {
+                            "Host restarted — scan its new QR code to re-pair."
+                        } else {
+                            event.message
+                        },
                         isAgentThinking = false,
                         thinkingElapsedMs = 0L,
                         pipelineStepIndex = 0,
@@ -221,8 +228,19 @@ class CompanionViewModel(
                         pendingConfirmation = null,
                         isConfirmationInFlight = false,
                         confirmationMessage = approvalMsg,
-                        lastMessage = event.message,
-                        actionLog = appendLog(it.actionLog, event.message)
+                        lastMessage = if (event.pairingRejected) {
+                            "Pairing credentials rejected. Scan the current host QR."
+                        } else {
+                            event.message
+                        },
+                        actionLog = appendLog(
+                            it.actionLog,
+                            if (event.pairingRejected) {
+                                "Host rejected the saved pairing URL; scan a new QR."
+                            } else {
+                                event.message
+                            }
+                        )
                     )
                 }
             }

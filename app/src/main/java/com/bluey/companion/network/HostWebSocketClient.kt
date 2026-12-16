@@ -1,5 +1,6 @@
 package com.bluey.companion.network
 
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,6 +31,10 @@ interface CompanionSocket {
 class HostWebSocketClient(
     private val onEvent: (HostEvent) -> Unit
 ) : CompanionSocket {
+    private companion object {
+        const val TAG = "BlueyHostSocket"
+    }
+
     private val client = OkHttpClient.Builder()
         .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -61,19 +66,32 @@ class HostWebSocketClient(
         val terminal = AtomicBoolean(false)
         val webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "WebSocket opened: HTTP ${response.code}")
                 if (isCurrent(generation)) onEvent(HostEvent.Connected)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (isCurrent(generation)) onEvent(HostMessageParser.parse(text))
+                if (!isCurrent(generation)) return
+                try {
+                    onEvent(HostMessageParser.parse(text))
+                } catch (error: Exception) {
+                    Log.e(TAG, "Failed to process host WebSocket message: ${error.message}", error)
+                    try {
+                        onEvent(HostEvent.MalformedResponse("Could not process a host message."))
+                    } catch (callbackError: Exception) {
+                        Log.e(TAG, "Could not report host message processing failure: ${callbackError.message}", callbackError)
+                    }
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                if (isCurrent(generation)) webSocket.close(code, null)
+                Log.w(TAG, "WebSocket closing: code=$code reason=${reason.ifBlank { "<empty>" }}")
+                if (isCurrent(generation)) webSocket.close(code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 terminal.set(true)
+                Log.w(TAG, "WebSocket closed: code=$code reason=${reason.ifBlank { "<empty>" }}")
                 if (isCurrent(generation)) {
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
@@ -84,12 +102,23 @@ class HostWebSocketClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 terminal.set(true)
+                val httpCode = response?.code
+                Log.e(
+                    TAG,
+                    "WebSocket failure: ${t.javaClass.simpleName}: ${t.message}; " +
+                        "HTTP ${httpCode ?: "<none>"} ${response?.message.orEmpty()}",
+                    t
+                )
                 if (isCurrent(generation)) {
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
                     }
-                    val httpCode = response?.code
-                    onEvent(HostEvent.ConnectionFailed(connectionFailureMessage(t, httpCode)))
+                    onEvent(
+                        HostEvent.ConnectionFailed(
+                            message = connectionFailureMessage(t, httpCode),
+                            pairingRejected = httpCode == 401 || httpCode == 403
+                        )
+                    )
                 }
             }
         })
@@ -172,7 +201,7 @@ class HostWebSocketClient(
 
     private fun connectionFailureMessage(error: Throwable, httpCode: Int?): String = when {
         httpCode == 401 || httpCode == 403 ->
-            "Host rejected credentials (HTTP $httpCode). Scan the current Pair QR."
+            "Host restarted — scan its new QR code to re-pair."
         error is UnknownHostException ->
             "Host not found. Verify Wi-Fi/USB network and Pair URL."
         error is ConnectException ->
