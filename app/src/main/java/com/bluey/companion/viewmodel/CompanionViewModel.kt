@@ -171,9 +171,10 @@ class CompanionViewModel(
                 stopWorkingTimer()
                 awaitingConfirmationResult = false
                 pendingProvider = null
+                val pairingRejected = event.code == 4001 || event.code == 1008
+                if (pairingRejected) client.disconnect()
                 _uiState.update {
                     val approvalInterrupted = it.isConfirmationInFlight || it.pendingConfirmation != null
-                    val pairingRejected = event.code == 4001 || event.code == 1008
                     val approvalMsg = if (approvalInterrupted) {
                         "Connection closed while approval was pending. Request the action again."
                     } else {
@@ -181,6 +182,8 @@ class CompanionViewModel(
                     }
                     it.copy(
                         pairUrlInput = if (pairingRejected) "" else it.pairUrlInput,
+                        displayAddress = if (pairingRejected) "" else it.displayAddress,
+                        isSecureConnection = if (pairingRejected) false else it.isSecureConnection,
                         connectionPhase = if (pairingRejected) ConnectionPhase.ERROR else ConnectionPhase.DISCONNECTED,
                         connectionMessage = if (pairingRejected) {
                             "Host restarted — scan its new QR code to re-pair."
@@ -205,6 +208,7 @@ class CompanionViewModel(
                 stopWorkingTimer()
                 awaitingConfirmationResult = false
                 pendingProvider = null
+                if (event.pairingRejected) client.disconnect()
                 _uiState.update {
                     val approvalInterrupted = it.isConfirmationInFlight || it.pendingConfirmation != null
                     val approvalMsg = if (approvalInterrupted) {
@@ -214,6 +218,8 @@ class CompanionViewModel(
                     }
                     it.copy(
                         pairUrlInput = if (event.pairingRejected) "" else it.pairUrlInput,
+                        displayAddress = if (event.pairingRejected) "" else it.displayAddress,
+                        isSecureConnection = if (event.pairingRejected) false else it.isSecureConnection,
                         connectionPhase = ConnectionPhase.ERROR,
                         connectionMessage = if (event.pairingRejected) {
                             "Host restarted — scan its new QR code to re-pair."

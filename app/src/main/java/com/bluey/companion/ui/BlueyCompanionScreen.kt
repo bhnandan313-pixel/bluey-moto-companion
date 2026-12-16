@@ -11,7 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -71,7 +75,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -93,8 +96,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -300,9 +305,8 @@ private fun BackgroundWorkingBanner(state: CompanionUiState) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        CircularProgressIndicator(
+                        Loader3Spinner(
                             color = BlueyColors.Cyan,
-                            strokeWidth = 2.2.dp,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
@@ -368,6 +372,44 @@ private fun BackgroundWorkingBanner(state: CompanionUiState) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Loader3Spinner(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "loader3")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "loader3Rotation"
+    )
+
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val innerRadius = size.minDimension * 0.18f
+        val outerRadius = size.minDimension * 0.43f
+        val bladeWidth = size.minDimension * 0.13f
+
+        repeat(8) { index ->
+            val angle = index * 45f
+            val alphaOffset = ((angle - rotation + 360f) % 360f) / 360f
+            rotate(degrees = angle, pivot = center) {
+                drawLine(
+                    color = color.copy(alpha = 0.18f + 0.82f * (1f - alphaOffset)),
+                    start = Offset(center.x, center.y - innerRadius),
+                    end = Offset(center.x, center.y - outerRadius),
+                    strokeWidth = bladeWidth,
+                    cap = StrokeCap.Round
+                )
             }
         }
     }
@@ -1215,6 +1257,42 @@ private fun VisionViewportTab(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val mx = animMouseX * size.width
                     val my = animMouseY * size.height
+                    val spotlightRadius = 56.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                BlueyColors.Cyan.copy(alpha = 0.16f),
+                                BlueyColors.Cyan.copy(alpha = 0f)
+                            ),
+                            center = Offset(mx, my),
+                            radius = spotlightRadius
+                        ),
+                        radius = spotlightRadius,
+                        center = Offset(mx, my)
+                    )
+
+                    val gridSpacing = 12.dp.toPx()
+                    val firstGridX = (mx / gridSpacing).toInt() * gridSpacing
+                    val firstGridY = (my / gridSpacing).toInt() * gridSpacing
+                    var gridX = firstGridX - spotlightRadius
+                    while (gridX <= firstGridX + spotlightRadius) {
+                        var gridY = firstGridY - spotlightRadius
+                        while (gridY <= firstGridY + spotlightRadius) {
+                            val distance = (Offset(gridX, gridY) - Offset(mx, my)).getDistance()
+                            if (distance < spotlightRadius) {
+                                drawCircle(
+                                    color = BlueyColors.Cyan.copy(
+                                        alpha = 0.34f * (1f - distance / spotlightRadius)
+                                    ),
+                                    radius = 0.7.dp.toPx(),
+                                    center = Offset(gridX, gridY)
+                                )
+                            }
+                            gridY += gridSpacing
+                        }
+                        gridX += gridSpacing
+                    }
+
                     drawCircle(
                         color = BlueyColors.Emerald,
                         radius = 4.5.dp.toPx(),
@@ -1797,9 +1875,8 @@ private fun MaximizedLandscapeFaceHud(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CircularProgressIndicator(
+                    Loader3Spinner(
                         color = BlueyColors.Cyan,
-                        strokeWidth = 2.dp,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(

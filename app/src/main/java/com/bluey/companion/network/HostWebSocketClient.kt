@@ -32,13 +32,15 @@ class HostWebSocketClient(
     private val onEvent: (HostEvent) -> Unit
 ) : CompanionSocket {
     private companion object {
-        const val TAG = "BlueyHostSocket"
+        const val TAG = "BlueyWS"
     }
 
     private val client = OkHttpClient.Builder()
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val connectionGeneration = AtomicLong(0)
@@ -85,14 +87,26 @@ class HostWebSocketClient(
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.w(TAG, "WebSocket closing: code=$code reason=${reason.ifBlank { "<empty>" }}")
-                if (isCurrent(generation)) webSocket.close(code, reason)
+                Log.i(TAG, "WebSocket closing: code=$code reason=${reason.ifBlank { "<empty>" }}")
+                if (isPairingRejection(code) && terminal.compareAndSet(false, true)) {
+                    if (isCurrent(generation)) {
+                        synchronized(socketLock) {
+                            if (socket === webSocket) socket = null
+                        }
+                        onEvent(
+                            HostEvent.ConnectionFailed(
+                                message = "Host restarted — scan its new QR code to re-pair.",
+                                pairingRejected = true
+                            )
+                        )
+                    }
+                }
+                webSocket.close(code, reason)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                terminal.set(true)
-                Log.w(TAG, "WebSocket closed: code=$code reason=${reason.ifBlank { "<empty>" }}")
-                if (isCurrent(generation)) {
+                Log.i(TAG, "WebSocket closed: code=$code reason=${reason.ifBlank { "<empty>" }}")
+                if (terminal.compareAndSet(false, true) && isCurrent(generation)) {
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
                     }
@@ -101,7 +115,6 @@ class HostWebSocketClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                terminal.set(true)
                 val httpCode = response?.code
                 Log.e(
                     TAG,
@@ -109,7 +122,7 @@ class HostWebSocketClient(
                         "HTTP ${httpCode ?: "<none>"} ${response?.message.orEmpty()}",
                     t
                 )
-                if (isCurrent(generation)) {
+                if (terminal.compareAndSet(false, true) && isCurrent(generation)) {
                     synchronized(socketLock) {
                         if (socket === webSocket) socket = null
                     }
@@ -194,10 +207,19 @@ class HostWebSocketClient(
                 .put("clicks", clicks.coerceIn(-20, 20))
         )
 
-    private fun send(payload: JSONObject): Boolean = socket?.send(payload.toString()) == true
+    private fun send(payload: JSONObject): Boolean {
+        val queued = socket?.send(payload.toString()) == true
+        if (!queued) {
+            Log.w(TAG, "WebSocket send was not queued (no active socket or socket closing)")
+        }
+        return queued
+    }
 
     private fun isCurrent(generation: Long): Boolean =
         connectionGeneration.get() == generation
+
+    private fun isPairingRejection(code: Int): Boolean =
+        code == 4001 || code == 1008
 
     private fun connectionFailureMessage(error: Throwable, httpCode: Int?): String = when {
         httpCode == 401 || httpCode == 403 ->
